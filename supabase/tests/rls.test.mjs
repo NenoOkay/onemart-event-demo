@@ -179,5 +179,89 @@ const tvB = (await as(3, `select tv_summary() j`)).rows[0].j;
 check("เจ้าของ B เรียก tv_summary ไม่เห็นยอดร้าน A", tvB.today.bill_count === 0 && tvB.feed.length === 0);
 await expectErr("anon เรียก tv_summary ไม่ได้", () => as("anon", `select tv_summary()`));
 
+// 25–. Sales Demo เฟส 1: วงจรฝากขาย (ส่ง → ตรวจรับ → นับ → ปิดยอด → นำส่ง → ยืนยันรับเงิน)
+await db.exec(`insert into auth.users values ('${U(7)}');
+  insert into app_user (id, auth_user_id, full_name, role, created_by) values ('${U(7)}','${U(7)}','บัญชี','accounting','${U(1)}');`);
+const sohA = async () => (await db.query(`select qty_on_hand from v_stock_on_hand where store_id='${A}'`)).rows[0].qty_on_hand;
+const before = await sohA();
+const ship = (n) => `select create_shipment('${A}', 'refill', '[{"sku_id":"${U(1)}","qty":12}]'::jsonb) id`;
+await expectErr("ส่งเสริมสร้างรอบส่งของไม่ได้", () => as(4, ship()));
+await expectErr("เจ้าของร้านสร้างรอบส่งของไม่ได้", () => as(2, ship()));
+await expectErr("ส่งของให้ร้านที่ยังไม่เปิดไม่ได้", () =>
+  as(1, `select create_shipment('${B}', 'refill', '[{"sku_id":"${U(1)}","qty":12}]'::jsonb)`));
+const shipId = (await expectOk("ผู้ดูแลสร้างรอบส่งของ 12 ชิ้น", () => as(1, ship())))?.rows[0].id;
+const cyc = (await as(2, `select store_cycle('${A}') j`)).rows[0].j;
+const pend = cyc.pending_shipments[0];
+check("POS เห็นรายการรอตรวจรับ 1 รายการ 12 ชิ้น", cyc.pending_shipments.length === 1 && pend?.lines[0].qty === 12);
+const cycB = (await as(3, `select store_cycle('${A}') j`)).rows[0].j;
+check("เจ้าของ B ไม่เห็นรอบของร้าน A", cycB === null);
+const rcv = (lines, reason) =>
+  `select receive_shipment('${shipId}', '${JSON.stringify(lines)}'::jsonb, ${reason ? `'${reason}'` : "null"}) j`;
+const lid = pend?.lines[0].line_id;
+await expectErr("ส่งเสริมตรวจรับแทนไม่ได้", () => as(4, rcv([{ line_id: lid, received: 12, rejected: 0 }])));
+await expectErr("เจ้าของ B ตรวจรับของร้าน A ไม่ได้", () => as(3, rcv([{ line_id: lid, received: 12, rejected: 0 }])));
+await expectErr("รับ + ไม่รับ ไม่เท่าจำนวนส่ง", () => as(2, rcv([{ line_id: lid, received: 11, rejected: 0 }])));
+await expectErr("ไม่รับบางส่วนต้องมีเหตุผล", () => as(2, rcv([{ line_id: lid, received: 10, rejected: 2 }])));
+await expectOk("เจ้าของ A รับ 10 ไม่รับ 2 (ชำรุด)", () => as(2, rcv([{ line_id: lid, received: 10, rejected: 2 }], "กล่องบุบ 2 ชิ้น")));
+check("สต๊อกเพิ่ม 10 ชิ้น", (await sohA()) === before + 10);
+const sh = (await db.query(`select status, wholesale_value_total, approved_by from shipment where id='${shipId}'`)).rows[0];
+check("สถานะรับบางส่วน · มูลค่าราคาส่ง 10 × 5.5 = 55", sh.status === "partially_received" && Number(sh.wholesale_value_total) === 55 && sh.approved_by === U(2));
+await expectErr("ตรวจรับซ้ำไม่ได้", () => as(2, rcv([{ line_id: lid, received: 12, rejected: 0 }])));
+
+const book = await sohA();
+const cnt = (counted, reason) =>
+  `select submit_stock_count('${A}', 'close', '${JSON.stringify([{ sku_id: U(1), counted, reason }])}'::jsonb) j`;
+await expectErr("ส่งเสริมนับแทนเจ้าของไม่ได้ (เฟสนี้)", () => as(4, cnt(book - 3, "lost")));
+await expectErr("นับขาดต้องเลือกเหตุผล", () => as(2, cnt(book - 3)));
+const cr = (await expectOk("เจ้าของ A นับขาด 3 ชิ้น (สูญหาย)", () => as(2, cnt(book - 3, "lost"))))?.rows[0].j;
+check("ตั้งหนี้ของหาย 3 × 5.5 = 16.5 (PL2-06)", Number(cr?.damage_loss_due) === 16.5);
+check("สต๊อกตามระบบลด 3", (await sohA()) === book - 3);
+const stockRows = (await as(2, `select store_stock('${A}') j`)).rows[0].j;
+check("P6 สต๊อกราย SKU ตรงกับระบบ", stockRows.length === 1 && stockRows[0].on_hand === book - 3);
+const ex = (await as(2, `select submit_stock_count('${A}', 'daily', '${JSON.stringify([{ sku_id: U(1), counted: book - 4, reason: "expired" }])}'::jsonb) j`)).rows[0].j;
+check("หมดอายุบันทึกสต๊อกแต่ไม่ตั้งหนี้ (รอ N-01)", Number(ex.damage_loss_due) === 0 && (await sohA()) === book - 4);
+
+const rsId = (await db.query(`select id from round_store where store_id='${A}' and status = 'counting'`)).rows[0]?.id;
+check("รอบของร้าน A อยู่สถานะกำลังนับ", Boolean(rsId));
+await expectErr("เจ้าของร้านปิดยอดเองไม่ได้", () => as(2, `select close_round_store('${rsId}')`));
+await expectErr("ส่งเสริมปิดยอดไม่ได้", () => as(4, `select close_round_store('${rsId}')`));
+const posAll = (await db.query(`select sum(l.line_total)::numeric r, sum(l.qty_units)::int q from pos_sale_line l where store_id='${A}'`)).rows[0];
+const cl = (await expectOk("บัญชีปิดยอดรอบจากบิล POS", () => as(7, `select close_round_store('${rsId}') j`)))?.rows[0].j;
+console.log("   ปิดยอด:", cl);
+check("ยอดขายปลีกตรงกับบิล POS ทุกสตางค์", Number(cl?.retail_total) === Number(posAll.r));
+check("ยอดขายส่ง = จำนวนขาย × 5.5", Number(cl?.wholesale_total) === posAll.q * 5.5);
+const due = posAll.q * 5.5 + 16.5;
+check("ยอดต้องนำส่ง = ขายส่ง + ของหาย", Number(cl?.balance) === due);
+await expectErr("ปิดยอดซ้ำไม่ได้", () => as(7, `select close_round_store('${rsId}')`));
+
+const pay = (amt) => `select submit_store_payment('${rsId}', ${amt}, 'promptpay') id`;
+await expectErr("ส่งเสริมแจ้งนำส่งแทนไม่ได้", () => as(4, pay(due)));
+await expectErr("แจ้งนำส่งเกินยอดคงค้างไม่ได้", () => as(2, pay(due + 10)));
+const payId = (await expectOk("เจ้าของ A แจ้งนำส่งเต็มจำนวน", () => as(2, pay(due))))?.rows[0].id;
+await expectErr("แจ้งซ้ำจนเกินยอด (มีรายการรอยืนยัน)", () => as(2, pay(1)));
+await expectErr("เจ้าของร้านยืนยันรับเงินเองไม่ได้", () => as(2, `select review_store_payment('${payId}', true)`));
+await expectErr("ผู้จัดการยืนยันรับเงินไม่ได้", () => as(5, `select review_store_payment('${payId}', true)`));
+await expectErr("ปฏิเสธต้องมีเหตุผล", () => as(7, `select review_store_payment('${payId}', false)`));
+await expectOk("บัญชียืนยันรับเงิน", () => as(7, `select review_store_payment('${payId}', true) j`));
+const rsAfter = (await db.query(`select status, paid_at from round_store where id='${rsId}'`)).rows[0];
+check("ชำระครบ → รอบเป็น paid", rsAfter.status === "paid" && rsAfter.paid_at !== null);
+const tv2 = (await as(6, `select tv_summary() j`)).rows[0].j;
+check("ทีวี: เงินรับจริงวันนี้ = ยอดที่ยืนยัน", Number(tv2.today.cash_received) === due);
+await expectErr("แก้ลูกหนี้ร้าน (superuser) ไม่ได้", () => db.query(`update store_receivable set amount = 0`));
+await expectErr("ลบรายการนำส่ง (superuser) ไม่ได้", () => db.query(`delete from store_payment`));
+await expectErr("anon อ่าน store_payment", () => as("anon", `select * from store_payment`));
+const ov = (await as(7, `select admin_overview() j`)).rows[0].j;
+check("หลังบ้าน: ภาพรวมเห็นร้านที่เปิด + รอบ + การส่ง + การชำระ",
+  ov.stores.length === 1 && ov.shipments.length === 1 && ov.payments.length === 1 && ov.rounds.length >= 1);
+const ovOwner = (await as(3, `select admin_overview() j`)).rows[0].j;
+check("เจ้าของ B เรียกภาพรวมไม่เห็นร้าน A", ovOwner.stores.length === 0 && ovOwner.payments.length === 0);
+const nt2 = (await db.query(`select (select count(*) from shipment where not is_test) + (select count(*) from store_receivable where not is_test)
+  + (select count(*) from store_payment where not is_test) + (select count(*) from retail_sales where not is_test) as n`)).rows[0].n;
+check("is_test = true ทุกแถวในตารางชุด 2", Number(nt2) === 0);
+// รอบใหม่หลังปิด: ขายต่อ → ส่งของรอบถัดไปสร้าง round_store ใหม่ (สั่งซ้ำ)
+await expectOk("ส่งของรอบถัดไปหลังปิดยอด", () => as(1, ship()));
+const reorder = (await db.query(`select count(*)::int n, bool_or(is_reorder) r from round_store where store_id='${A}'`)).rows[0];
+check("รอบใหม่ถูกสร้างและติดธงสั่งซ้ำ", reorder.n === 2 && reorder.r === true);
+
 console.log(`\nผล: ผ่าน ${pass} · ไม่ผ่าน ${fail}`);
 process.exit(fail ? 1 : 0);
