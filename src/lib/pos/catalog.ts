@@ -7,6 +7,7 @@ export type PosContext = {
   items: CatalogItem[];
   barcodes: BarcodeEntry[];
   bestSkuIds: string[]; // ปุ่มลัด 8 สินค้าขายดี 7 วัน
+  pendingReceipts: number; // รายการส่งของที่รอตรวจรับ (ป้ายเมนู)
 };
 
 // โหลดข้อมูลหน้าขายของร้านเจ้าของบัญชีที่ login (RLS จำกัดให้เห็นเฉพาะร้านตน)
@@ -19,12 +20,13 @@ export async function loadPosContext(supabase: SupabaseClient, authUserId: strin
     .from("store").select("id, code, name").eq("owner_user_id", me.id).single();
   if (!store) return null;
 
-  const [skus, barcodes, prices, stock, best] = await Promise.all([
+  const [skus, barcodes, prices, stock, best, pending] = await Promise.all([
     supabase.from("sku").select("id, sku_code, size_desc, base_uom, product:product_id (name_th)").eq("status", "active"),
     supabase.from("barcode").select("barcode, sku_id, units_per_level"),
     supabase.from("v_store_price_current").select("sku_id, retail_price_per_unit").eq("store_id", store.id),
     supabase.from("v_stock_on_hand").select("sku_id, qty_on_hand").eq("store_id", store.id),
     supabase.from("v_best_seller_7d").select("sku_id, qty_7d").eq("store_id", store.id).order("qty_7d", { ascending: false }).limit(8),
+    supabase.from("shipment").select("id", { count: "exact", head: true }).eq("status", "delivered"),
   ]);
   for (const r of [skus, barcodes, prices, stock, best]) if (r.error) throw new Error(r.error.message);
 
@@ -57,5 +59,6 @@ export async function loadPosContext(supabase: SupabaseClient, authUserId: strin
       .filter((b) => sellable.has(b.sku_id))
       .map((b) => ({ barcode: b.barcode, skuId: b.sku_id, unitsPerLevel: b.units_per_level })),
     bestSkuIds,
+    pendingReceipts: pending.count ?? 0,
   };
 }

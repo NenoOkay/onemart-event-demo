@@ -10,6 +10,7 @@ import { logout } from "./login/actions";
 import { CameraScanner } from "./CameraScanner";
 import { BrandLogo } from "@/components/BrandLogo";
 import { PayPanel } from "./PayPanel";
+import { PosNav } from "./PosNav";
 
 type Notice = { kind: "ok" | "warn"; text: string } | null;
 
@@ -83,6 +84,7 @@ function SaleScreenInner({ ctx }: { ctx: PosContext }) {
           <button className="min-h-12 px-3 text-sm text-zinc-600">ออกจากระบบ</button>
         </form>
       </header>
+      {mode === "sale" && <PosNav active="sale" pendingReceipts={ctx.pendingReceipts} />}
 
       {mode === "pay" ? (
         <PayPanel
