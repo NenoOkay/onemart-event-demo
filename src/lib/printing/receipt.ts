@@ -6,11 +6,13 @@ export type ReceiptSale = {
   storeName: string;
   billNo: string;
   soldAt: string; // ISO
-  paymentMethod: "cash" | "promptpay_demo";
+  paymentMethod: "cash" | "promptpay_demo" | "credit";
   total: number;
   cashReceived: number | null;
   change: number | null;
-  lines: { name: string; sizeDesc: string; qty: number; unitPrice: number; lineTotal: number }[];
+  lines: { name: string; sizeDesc: string; qty: number; unitPrice: number; lineTotal: number; own?: boolean }[];
+  credit?: { customer: string | null; dueDate: string | null } | null; // ขายเชื่อ (SD-05)
+  voided?: { at: string; reason: string } | null; // บิลถูกยกเลิกแล้ว (พิมพ์ซ้ำ)
 };
 
 export const RECEIPT_WIDTH = 32;
@@ -59,6 +61,7 @@ export function buildReceipt(sale: ReceiptSale): ReceiptDoc {
     { kind: "image", ...RECEIPT_LOGO },
     { kind: "text", text: "ใบเสร็จสาธิต", align: "center", bold: true, size: "large" },
     { kind: "text", text: "ข้อมูลจำลองเพื่อการสาธิต", align: "center" },
+    ...(sale.voided ? [{ kind: "text", text: "*** บิลนี้ยกเลิกแล้ว ***", align: "center", bold: true } as const] : []),
     { kind: "divider" },
     { kind: "text", text: sale.storeName, align: "center", bold: true },
     { kind: "row", left: "เลขที่", right: sale.billNo },
@@ -66,7 +69,7 @@ export function buildReceipt(sale: ReceiptSale): ReceiptDoc {
     { kind: "divider" },
   ];
   for (const l of sale.lines) {
-    lines.push({ kind: "text", text: `${l.name} ${l.sizeDesc}` });
+    lines.push({ kind: "text", text: `${l.name}${l.sizeDesc ? ` ${l.sizeDesc}` : ""}${l.own ? " (ของร้าน)" : ""}` });
     lines.push({ kind: "row", left: `  ${l.qty} x ${baht(l.unitPrice)}`, right: baht(l.lineTotal) });
   }
   const count = sale.lines.reduce((n, l) => n + l.qty, 0);
@@ -79,8 +82,19 @@ export function buildReceipt(sale: ReceiptSale): ReceiptDoc {
       { kind: "row", left: "รับเงินสด", right: baht(sale.cashReceived ?? 0) },
       { kind: "row", left: "เงินทอน", right: baht(sale.change ?? 0) },
     );
+  } else if (sale.paymentMethod === "credit") {
+    lines.push({ kind: "row", left: "ชำระด้วย", right: "เงินเชื่อ" });
+    if (sale.credit?.customer) lines.push({ kind: "row", left: "ลูกค้า", right: sale.credit.customer });
+    if (sale.credit?.dueDate) {
+      const [y, m, d] = sale.credit.dueDate.split("-").map(Number);
+      lines.push({ kind: "row", left: "ครบกำหนด", right: `${String(d).padStart(2, "0")}/${String(m).padStart(2, "0")}/${y + 543}` });
+    }
   } else {
     lines.push({ kind: "row", left: "ชำระด้วย", right: "PromptPay (สาธิต)" });
+  }
+  if (sale.voided) {
+    lines.push({ kind: "row", left: "ยกเลิกเมื่อ", right: formatThaiDateTime(sale.voided.at) });
+    lines.push({ kind: "text", text: `เหตุผล: ${sale.voided.reason}` });
   }
   lines.push(
     { kind: "divider" },

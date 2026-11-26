@@ -1,12 +1,21 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { formatBaht, toSatang, type CartLine } from "@/lib/pos/cart";
+import { formatBaht, toSatang, type CartLine, type SaleLineInput } from "@/lib/pos/cart";
 import { demoQrSvg } from "@/lib/pos/demoQr";
 
-type Method = "cash" | "promptpay_demo";
+type Method = "cash" | "promptpay_demo" | "credit";
+
+type Customer = { id: string; nickname: string; credit_limit: number | null; balance: number; status: string };
+
+const DUE_DAYS = [0, 7, 15, 30]; // 0 = ไม่กำหนดวันครบกำหนด (ร้านเลือกเอง)
+
+function dueDate(days: number): string | null {
+  if (!days) return null;
+  return new Date(Date.now() + 7 * 3600_000 + days * 86_400_000).toISOString().slice(0, 10);
+}
 
 const NOTES = [20, 50, 100, 500, 1000];
 
@@ -34,10 +43,11 @@ function pendingBillNo(storeId: string, storeCode: string, lines: CartLine[]): s
 }
 
 export function PayPanel({
-  store, lines, totalSatang, onBack, onPaid,
+  store, lines, saleLines, totalSatang, onBack, onPaid,
 }: {
   store: { id: string; code: string };
   lines: CartLine[];
+  saleLines: SaleLineInput[];
   totalSatang: number;
   onBack: () => void;
   onPaid: () => void;
@@ -50,8 +60,37 @@ export function PayPanel({
   const billNo = useMemo(() => pendingBillNo(store.id, store.code, lines), [store.id, store.code, lines]);
   const qrSvg = useMemo(() => demoQrSvg(), []);
 
+  const [customers, setCustomers] = useState<Customer[] | null>(null);
+  const [customerId, setCustomerId] = useState<string | null>(null);
+  const [custQuery, setCustQuery] = useState("");
+  const [days, setDays] = useState(0);
+
+  // เงินเชื่อ: โหลดรายชื่อลูกค้าของร้าน (RLS: เจ้าของร้านเท่านั้น) เมื่อเลือกวิธีนี้ครั้งแรก
+  useEffect(() => {
+    if (method !== "credit" || customers) return;
+    createClient().rpc("credit_customers", { p_store_id: store.id }).then(({ data }) =>
+      setCustomers(((data as Customer[] | null) ?? []).filter((c) => c.status === "active")));
+  }, [method, customers, store.id]);
+
+  async function addCustomer() {
+    const nickname = custQuery.trim();
+    if (!nickname) return;
+    const { data, error } = await createClient().from("store_customer")
+      .insert({ store_id: store.id, nickname }).select("id, nickname, credit_limit, status").single();
+    if (error) { setError(error.code === "23505" ? "มีชื่อนี้ในร้านแล้ว" : error.message); return; }
+    setCustomers((c) => [...(c ?? []), { ...data, balance: 0 }]);
+    setCustomerId(data.id);
+    setCustQuery("");
+  }
+
+  const customer = customers?.find((c) => c.id === customerId) ?? null;
+  const overLimit = !!customer && customer.credit_limit != null
+    && toSatang(Number(customer.balance)) + totalSatang > toSatang(Number(customer.credit_limit));
+  const shownCustomers = (customers ?? []).filter((c) => !custQuery.trim() || c.nickname.includes(custQuery.trim())).slice(0, 8);
+
   const change = received - totalSatang;
-  const canPay = method === "promptpay_demo" || received >= totalSatang;
+  const canPay = method === "promptpay_demo" || (method === "cash" && received >= totalSatang)
+    || (method === "credit" && !!customer && !overLimit);
 
   async function pay() {
     setSaving(true);
@@ -61,7 +100,8 @@ export function PayPanel({
       p_external_txn_id: billNo,
       p_payment_method: method,
       p_cash_received: method === "cash" ? received / 100 : null,
-      p_lines: lines.map((l) => ({ sku_id: l.skuId, qty: l.qty })),
+      p_lines: saleLines,
+      ...(method === "credit" ? { p_customer_id: customerId, p_due_date: dueDate(days) } : {}),
     });
     const sale = Array.isArray(data) ? data[0] : null;
     if (error || !sale) {
@@ -88,8 +128,8 @@ export function PayPanel({
         <div className="text-5xl font-bold tabular-nums">{formatBaht(totalSatang)}</div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2" role="tablist">
-        {([["cash", "เงินสด"], ["promptpay_demo", "PromptPay (ตัวอย่าง)"]] as const).map(([m, label]) => (
+      <div className="grid grid-cols-3 gap-2" role="tablist">
+        {([["cash", "เงินสด"], ["promptpay_demo", "PromptPay (ตัวอย่าง)"], ["credit", "เงินเชื่อ"]] as const).map(([m, label]) => (
           <button
             key={m}
             role="tab"
@@ -102,7 +142,38 @@ export function PayPanel({
         ))}
       </div>
 
-      {method === "cash" ? (
+      {method === "credit" ? (
+        <div className="flex flex-col gap-2">
+          <input value={custQuery} onChange={(e) => setCustQuery(e.target.value)} placeholder="ค้นหา / ชื่อลูกค้าใหม่"
+            className="min-h-12 rounded-lg border border-zinc-300 px-3 text-lg" aria-label="ลูกค้าเงินเชื่อ" />
+          {customers === null && <p className="text-sm text-zinc-500">กำลังโหลดลูกค้า…</p>}
+          <div className="grid grid-cols-2 gap-2">
+            {shownCustomers.map((c) => (
+              <button key={c.id} onClick={() => setCustomerId(c.id)}
+                className={`flex min-h-12 flex-col items-start justify-center rounded-lg px-3 text-left ${customerId === c.id ? "bg-brand text-white" : "bg-zinc-50 ring-1 ring-zinc-200"}`}>
+                <span className="font-semibold">{c.nickname}</span>
+                <span className="text-xs">ค้าง ฿{formatBaht(toSatang(Number(c.balance)))}{c.credit_limit != null && ` / วงเงิน ${formatBaht(toSatang(Number(c.credit_limit)))}`}</span>
+              </button>
+            ))}
+            {custQuery.trim() && !customers?.some((c) => c.nickname === custQuery.trim()) && (
+              <button onClick={addCustomer} className="min-h-12 rounded-lg border border-dashed border-brand px-3 text-brand">
+                + เพิ่ม “{custQuery.trim()}”
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-zinc-600">ครบกำหนด</span>
+            {DUE_DAYS.map((d) => (
+              <button key={d} onClick={() => setDays(d)}
+                className={`min-h-10 rounded-full px-3 ${days === d ? "bg-brand text-white" : "bg-zinc-100"}`}>
+                {d ? `${d} วัน` : "ไม่กำหนด"}
+              </button>
+            ))}
+          </div>
+          {overLimit && <p className="rounded bg-orange-100 px-3 py-2 text-sm text-orange-900">เกินวงเงินที่ร้านตั้งไว้ให้ลูกค้ารายนี้</p>}
+          <p className="text-xs text-zinc-500">บิลเชื่อนับเป็นยอดขายแล้ว ร้านยังนำส่ง P1 ตามปกติ · ชื่อลูกค้าเห็นเฉพาะเจ้าของร้าน</p>
+        </div>
+      ) : method === "cash" ? (
         <>
           <div className="grid grid-cols-3 gap-2">
             {NOTES.map((n) => (
@@ -149,7 +220,8 @@ export function PayPanel({
         disabled={!canPay || saving}
         className="mt-auto min-h-16 rounded-xl bg-brand text-2xl font-bold text-white active:bg-brand-dark disabled:opacity-40"
       >
-        {saving ? "กำลังบันทึก…" : method === "cash" ? "รับเงินแล้ว · ออกใบเสร็จ" : "ได้รับเงินแล้ว"}
+        {saving ? "กำลังบันทึก…" : method === "cash" ? "รับเงินแล้ว · ออกใบเสร็จ"
+          : method === "credit" ? (customer ? `บันทึกเชื่อ · ${customer.nickname}` : "เลือกลูกค้าก่อน") : "ได้รับเงินแล้ว"}
       </button>
     </section>
   );

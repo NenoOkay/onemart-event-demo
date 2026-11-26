@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import {
   cartReducer, lookupBarcode, cartTotalSatang, cartItemCount, lineTotalSatang, formatBaht, searchCatalog,
-  sanitizeStoredCart, type CatalogItem, type CartLine,
+  sanitizeStoredCart, sanitizeExtras, makeAdhocItem, isOwnItem, toSaleLines, type CatalogItem, type CartLine,
 } from "@/lib/pos/cart";
 import type { PosContext } from "@/lib/pos/catalog";
 import { logout } from "./login/actions";
@@ -23,6 +23,14 @@ export function SaleScreen({ ctx }: { ctx: PosContext }) {
   return <SaleScreenInner ctx={ctx} />;
 }
 
+function loadExtras(key: string): CatalogItem[] {
+  try {
+    return sanitizeExtras(JSON.parse(localStorage.getItem(key) ?? "null"));
+  } catch {
+    return [];
+  }
+}
+
 function loadCart(key: string, catalog: Map<string, CatalogItem>): CartLine[] {
   try {
     return sanitizeStoredCart(JSON.parse(localStorage.getItem(key) ?? "null"), catalog);
@@ -32,9 +40,13 @@ function loadCart(key: string, catalog: Map<string, CatalogItem>): CartLine[] {
 }
 
 function SaleScreenInner({ ctx }: { ctx: PosContext }) {
-  const catalog = useMemo(() => new Map(ctx.items.map((i) => [i.skuId, i])), [ctx.items]);
   const storageKey = `onemart.cart.${ctx.store.id}`;
+  const extrasKey = `onemart.extras.${ctx.store.id}`;
+  // ของร้านแบบใส่ราคาเอง (SD-03) อยู่ในเครื่องจนกว่าจะขายหรือล้างตะกร้า
+  const [extras, setExtras] = useState<CatalogItem[]>(() => loadExtras(extrasKey));
+  const catalog = useMemo(() => new Map([...ctx.items, ...extras].map((i) => [i.skuId, i])), [ctx.items, extras]);
   const [lines, dispatch] = useReducer(cartReducer, null, () => loadCart(storageKey, catalog));
+  const [ownOpen, setOwnOpen] = useState(false);
   const [scan, setScan] = useState("");
   const [query, setQuery] = useState("");
   const [camera, setCamera] = useState(false);
@@ -45,6 +57,22 @@ function SaleScreenInner({ ctx }: { ctx: PosContext }) {
   useEffect(() => {
     try { localStorage.setItem(storageKey, JSON.stringify(lines)); } catch { /* เก็บไม่ได้ก็ใช้ต่อได้ */ }
   }, [lines, storageKey]);
+
+  // เก็บของใส่ราคาเองเฉพาะที่ยังอยู่ในตะกร้า
+  const extrasInCart = useMemo(() => {
+    const inCart = new Set(lines.map((l) => l.skuId));
+    return extras.filter((x) => inCart.has(x.skuId));
+  }, [lines, extras]);
+  useEffect(() => {
+    try { localStorage.setItem(extrasKey, JSON.stringify(extrasInCart)); } catch { /* ไม่เป็นไร */ }
+  }, [extrasInCart, extrasKey]);
+
+  function addAdhoc(name: string, price: number, qty: number) {
+    const item = makeAdhocItem(name, price, `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
+    setExtras((x) => [...x, item]);
+    dispatch({ type: "add", skuId: item.skuId, qty });
+    setNotice({ kind: "ok", text: `เพิ่ม ${item.name} ×${qty} (ของร้าน)` });
+  }
 
   useEffect(() => {
     if (!notice) return;
@@ -90,6 +118,7 @@ function SaleScreenInner({ ctx }: { ctx: PosContext }) {
         <PayPanel
           store={ctx.store}
           lines={lines}
+          saleLines={toSaleLines(lines, catalog)}
           totalSatang={total}
           onBack={() => setMode("sale")}
           // Next เก็บ state ของหน้า /pos ไว้ตอนไปหน้าใบเสร็จ → ต้องกลับเป็นโหมดขาย ไม่งั้นกลับมาเจอหน้ารับเงินค้าง
@@ -137,14 +166,29 @@ function SaleScreenInner({ ctx }: { ctx: PosContext }) {
           {notice?.text}
         </div>
 
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          type="search"
-          placeholder="ค้นหาชื่อสินค้า"
-          className="min-h-12 rounded-lg border border-zinc-300 px-3 text-lg"
-        />
+        <div className="flex gap-2">
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            type="search"
+            placeholder="ค้นหาชื่อสินค้า"
+            className="min-h-12 min-w-0 flex-1 rounded-lg border border-zinc-300 px-3 text-lg"
+          />
+          <button type="button" onClick={() => { setCamera(false); setOwnOpen(true); }}
+            className="min-h-12 shrink-0 rounded-lg px-3 text-sm font-semibold text-brand-dark ring-1 ring-brand-line active:bg-brand-soft">
+            + ของร้าน
+          </button>
+        </div>
       </section>
+
+      {ownOpen && (
+        <OwnItemSheet
+          items={ctx.items.filter(isOwnItem)}
+          onPick={(it) => { addItem(it); setOwnOpen(false); scanRef.current?.focus(); }}
+          onAdhoc={(name, price, qty) => { addAdhoc(name, price, qty); setOwnOpen(false); scanRef.current?.focus(); }}
+          onClose={() => setOwnOpen(false)}
+        />
+      )}
 
       {query.trim() ? (
         <ul className="flex flex-col gap-1 px-3 pt-2">
@@ -155,7 +199,7 @@ function SaleScreenInner({ ctx }: { ctx: PosContext }) {
                 onClick={() => { addItem(it); setQuery(""); scanRef.current?.focus(); }}
                 className="flex min-h-12 w-full items-center justify-between rounded-lg border border-zinc-200 px-3 text-left active:bg-zinc-100"
               >
-                <span>{it.name} <span className="text-sm text-zinc-500">{it.sizeDesc}</span></span>
+                <span>{it.name} <span className="text-sm text-zinc-500">{it.sizeDesc}</span>{isOwnItem(it) && <OwnTag />}</span>
                 <span className="text-xl font-semibold tabular-nums">{formatBaht(Math.round(it.price * 100))}</span>
               </button>
             </li>
@@ -186,10 +230,10 @@ function SaleScreenInner({ ctx }: { ctx: PosContext }) {
           return (
             <div key={l.skuId} className="flex items-center gap-2 border-b border-zinc-100 py-1">
               <div className="min-w-0 flex-1">
-                <div className="truncate font-medium">{it.name} <span className="text-sm text-zinc-500">{it.sizeDesc}</span></div>
+                <div className="truncate font-medium">{it.name} <span className="text-sm text-zinc-500">{it.sizeDesc}</span>{isOwnItem(it) && <OwnTag />}</div>
                 <div className="text-sm text-zinc-500 tabular-nums">
                   {formatBaht(Math.round(it.price * 100))} × {l.qty}
-                  {l.qty > it.stock && <span className="ml-2 text-orange-700">เกินสต๊อกในระบบ ({it.stock})</span>}
+                  {!isOwnItem(it) && l.qty > it.stock && <span className="ml-2 text-orange-700">เกินสต๊อกในระบบ ({it.stock})</span>}
                 </div>
               </div>
               <button aria-label={`ลด ${it.name}`} onClick={() => dispatch({ type: "dec", skuId: l.skuId })}
@@ -226,5 +270,59 @@ function SaleScreenInner({ ctx }: { ctx: PosContext }) {
       </>
       )}
     </main>
+  );
+}
+
+function OwnTag() {
+  return <span className="ml-1 rounded bg-zinc-100 px-1 text-xs font-normal text-zinc-600">ของร้าน</span>;
+}
+
+// เพิ่มของร้านเอง (SD-03): เลือกจากที่ลงทะเบียนไว้ หรือใส่ชื่อ+ราคาเองครั้งเดียว
+function OwnItemSheet({
+  items, onPick, onAdhoc, onClose,
+}: {
+  items: CatalogItem[];
+  onPick: (it: CatalogItem) => void;
+  onAdhoc: (name: string, price: number, qty: number) => void;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [price, setPrice] = useState("");
+  const [qty, setQty] = useState(1);
+  const p = Number(price);
+  return (
+    <section className="mx-3 mt-2 flex flex-col gap-2 rounded-xl border border-brand-line bg-white p-3 shadow" aria-label="เพิ่มของร้าน">
+      <div className="flex items-center justify-between">
+        <h2 className="font-bold">ของร้านเอง (ไม่ใช่ของ P1)</h2>
+        <button onClick={onClose} className="min-h-10 px-2 text-zinc-600">ปิด</button>
+      </div>
+      {items.length > 0 && (
+        <div className="grid grid-cols-3 gap-2">
+          {items.map((it) => (
+            <button key={it.skuId} onClick={() => onPick(it)}
+              className="flex min-h-14 flex-col items-center justify-center rounded-lg bg-zinc-50 p-1 text-center text-xs ring-1 ring-zinc-200 active:bg-zinc-200">
+              <span className="line-clamp-2">{it.name}</span>
+              <span className="text-sm font-semibold tabular-nums">{formatBaht(Math.round(it.price * 100))}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="flex gap-2">
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="ชื่อ (ไม่ใส่ก็ได้)" maxLength={80}
+          className="min-h-12 min-w-0 flex-1 rounded-lg border border-zinc-300 px-3" aria-label="ชื่อสินค้าของร้าน" />
+        <input value={price} onChange={(e) => setPrice(e.target.value.replace(/[^\d.]/g, ""))} inputMode="decimal" placeholder="ราคา"
+          className="min-h-12 w-24 rounded-lg border border-zinc-300 px-3 text-lg tabular-nums" aria-label="ราคาสินค้าของร้าน" />
+      </div>
+      <div className="flex items-center gap-2">
+        <button aria-label="ลดจำนวน" onClick={() => setQty((q) => Math.max(1, q - 1))} className="h-12 w-12 rounded-lg bg-zinc-100 text-2xl font-bold">−</button>
+        <span className="w-8 text-center text-xl font-semibold tabular-nums">{qty}</span>
+        <button aria-label="เพิ่มจำนวน" onClick={() => setQty((q) => q + 1)} className="h-12 w-12 rounded-lg bg-zinc-100 text-2xl font-bold">+</button>
+        <button onClick={() => onAdhoc(name, p, qty)} disabled={!(p > 0)}
+          className="min-h-12 flex-1 rounded-lg bg-brand font-bold text-white disabled:opacity-40">
+          ใส่ตะกร้า {p > 0 ? formatBaht(Math.round(p * 100) * qty) : ""}
+        </button>
+      </div>
+      <p className="text-xs text-zinc-500">ไม่นับในยอดนำส่ง P1 · ลงทะเบียนราคา/บาร์โค้ดได้ที่ เมนู → สินค้าของร้านเอง</p>
+    </section>
   );
 }

@@ -40,6 +40,11 @@ export function ReceiptView({ receipt, autoPrint }: { receipt: ReceiptSale; auto
     <main className="mx-auto flex w-full max-w-md flex-1 flex-col gap-3 p-3">
       <style>{RECEIPT_CSS}</style>
       <h1 className="text-lg font-bold">ใบเสร็จ</h1>
+      {receipt.voided && (
+        <p role="status" className="rounded-lg bg-red-50 px-3 py-2 text-red-800 ring-1 ring-red-200">
+          บิลนี้ยกเลิกแล้ว · {receipt.voided.reason}
+        </p>
+      )}
       <div className="rounded-lg border border-zinc-300 bg-white py-3 shadow-sm">
         <div className="rc" dangerouslySetInnerHTML={{ __html: html }} />
       </div>

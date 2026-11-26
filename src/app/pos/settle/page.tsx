@@ -18,7 +18,7 @@ async function Loader() {
   const { data, error } = await supabase.rpc("store_cycle", { p_store_id: owner.store.id });
   if (error) throw new Error(error.message);
   return (
-    <PosFrame owner={owner} active="settle" pendingReceipts={pendingReceipts}>
+    <PosFrame owner={owner} active="more" pendingReceipts={pendingReceipts}>
       <SettleScreen cycle={data as StoreCycle} />
     </PosFrame>
   );

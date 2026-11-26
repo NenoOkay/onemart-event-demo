@@ -54,3 +54,30 @@ const dateTimeFmt = new Intl.DateTimeFormat("th-TH", {
 });
 export const dateTh = (d: string | null | undefined) => (d ? dateFmt.format(new Date(d)) : "—");
 export const dateTimeTh = (d: string | null | undefined) => (d ? dateTimeFmt.format(new Date(d)) : "—");
+
+export const POS_PAY_METHOD: Record<string, string> = {
+  cash: "เงินสด",
+  promptpay_demo: "PromptPay (ตัวอย่าง)",
+  credit: "เงินเชื่อ",
+};
+
+export const CREDIT_ENTRY: Record<string, string> = {
+  credit_sale: "ขายเชื่อ",
+  repayment: "รับชำระ",
+  reversal: "ยกเลิกบิลเชื่อ",
+};
+
+// วันที่ปัจจุบันตามเวลาไทย (YYYY-MM-DD) และเลื่อนวัน — ใช้กำหนดช่วงรายงาน
+export function todayBkk(): string {
+  return new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+}
+export function addDays(ymd: string, days: number): string {
+  const d = new Date(`${ymd}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+export function isYmd(s: unknown): s is string {
+  return typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
+}
+const dayFmt = new Intl.DateTimeFormat("th-TH", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+export const dayTh = (ymd: string) => dayFmt.format(new Date(`${ymd}T00:00:00Z`));

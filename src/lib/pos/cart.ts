@@ -8,7 +8,9 @@ export type CatalogItem = {
   sizeDesc: string;
   baseUom: string;
   price: number; // ราคาขายของร้าน ต่อชิ้น (บาท)
-  stock: number; // คงเหลือในระบบ (ชิ้น)
+  stock: number; // คงเหลือในระบบ (ชิ้น) · ของร้านเองไม่มีสต๊อกในระบบ
+  owner?: "store"; // ไม่ระบุ = ของ P1 (ฝากขาย) · "store" = ของร้านเอง (SD-03)
+  storeItemId?: string; // ของร้านที่ลงทะเบียนไว้ · ไม่มี = ใส่ราคาเองครั้งเดียว
 };
 
 export type BarcodeEntry = { barcode: string; skuId: string; unitsPerLevel: number };
@@ -92,4 +94,41 @@ export function sanitizeStoredCart(value: unknown, catalog: Map<string, CatalogI
     (l): l is CartLine =>
       !!l && typeof l.skuId === "string" && catalog.has(l.skuId) && Number.isInteger(l.qty) && l.qty > 0,
   );
+}
+
+// ---- ของร้านเอง (SD-03) ----
+export const isOwnItem = (it: CatalogItem | undefined) => it?.owner === "store";
+
+// ของร้านแบบใส่ราคาเอง: แต่ละครั้งเป็นรายการใหม่ (คีย์ adhoc:…)
+export function makeAdhocItem(name: string, price: number, key: string): CatalogItem {
+  return {
+    skuId: `adhoc:${key}`, skuCode: "ร้าน", name: name.trim() || "สินค้าอื่นของร้าน", sizeDesc: "",
+    baseUom: "ชิ้น", price: Math.round(price * 100) / 100, stock: 0, owner: "store",
+  };
+}
+
+// รายการของร้านแบบใส่ราคาเองที่เก็บในเครื่อง — กรองของเสียออก
+export function sanitizeExtras(value: unknown): CatalogItem[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (i): i is CatalogItem =>
+      !!i && typeof i.skuId === "string" && i.skuId.startsWith("adhoc:") && i.owner === "store"
+      && typeof i.name === "string" && typeof i.price === "number" && i.price > 0,
+  );
+}
+
+export type SaleLineInput =
+  | { sku_id: string; qty: number }
+  | { store_item_id: string; qty: number }
+  | { item_name: string; price: number; qty: number };
+
+// ตะกร้า → รายการที่ส่งให้ create_pos_sale (ราคาของ P1 ฐานข้อมูลคิดเอง)
+export function toSaleLines(lines: CartLine[], catalog: Map<string, CatalogItem>): SaleLineInput[] {
+  return lines.flatMap((l): SaleLineInput[] => {
+    const it = catalog.get(l.skuId);
+    if (!it) return [];
+    if (!isOwnItem(it)) return [{ sku_id: it.skuId, qty: l.qty }];
+    if (it.storeItemId) return [{ store_item_id: it.storeItemId, qty: l.qty }];
+    return [{ item_name: it.name, price: it.price, qty: l.qty }];
+  });
 }

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   cartReducer, lookupBarcode, cartTotalSatang, cartItemCount, formatBaht, searchCatalog, sanitizeStoredCart,
+  makeAdhocItem, sanitizeExtras, toSaleLines,
   type CatalogItem, type BarcodeEntry,
 } from "../src/lib/pos/cart.ts";
 
@@ -53,4 +54,22 @@ test("ตะกร้าในเครื่องที่เสียหร�
   assert.deepEqual(sanitizeStoredCart([{ skuId: "w", qty: 2 }, { skuId: "x", qty: 1 }, { skuId: "m", qty: 0 }, null], catalog),
     [{ skuId: "w", qty: 2 }]);
   assert.deepEqual(sanitizeStoredCart("bad", catalog), []);
+});
+
+test("ของร้านเอง: แปลงตะกร้าเป็นรายการบิล 3 แบบ", () => {
+  const egg: CatalogItem = { skuId: "si:e1", skuCode: "ร้าน", name: "ไข่ไก่", sizeDesc: "", baseUom: "ชิ้น", price: 5, stock: 0, owner: "store", storeItemId: "e1" };
+  const veg = makeAdhocItem(" ผักบุ้ง ", 10.005, "k1");
+  const cat = new Map([water, egg, veg].map((i) => [i.skuId, i]));
+  const lines = [{ skuId: "w", qty: 2 }, { skuId: "si:e1", qty: 3 }, { skuId: veg.skuId, qty: 1 }, { skuId: "gone", qty: 1 }];
+  assert.deepEqual(toSaleLines(lines, cat), [
+    { sku_id: "w", qty: 2 }, { store_item_id: "e1", qty: 3 }, { item_name: "ผักบุ้ง", price: 10.01, qty: 1 },
+  ]);
+  assert.equal(cartTotalSatang(lines, cat), 1400 + 1500 + 1001);
+});
+
+test("ของร้านใส่ราคาเองที่เก็บในเครื่องถูกกรอง", () => {
+  const ok = makeAdhocItem("", 20, "k2");
+  assert.equal(ok.name, "สินค้าอื่นของร้าน");
+  assert.deepEqual(sanitizeExtras([ok, { ...ok, price: 0 }, water, null]), [ok]);
+  assert.deepEqual(sanitizeExtras("x"), []);
 });
