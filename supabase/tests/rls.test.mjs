@@ -263,5 +263,102 @@ await expectOk("ส่งของรอบถัดไปหลังปิด�
 const reorder = (await db.query(`select count(*)::int n, bool_or(is_reorder) r from round_store where store_id='${A}'`)).rows[0];
 check("รอบใหม่ถูกสร้างและติดธงสั่งซ้ำ", reorder.n === 2 && reorder.r === true);
 
+// ===================== เฟส 2 · งานหน้าร้าน (Migration ชุด 3) =====================
+const q1 = async (u, sql) => (await as(u, sql)).rows[0];
+// P5 ราคาของร้าน
+await expectErr("ส่งเสริมตั้งราคาแทนแบบมีผลทันทีไม่ได้", () => as(4, `select set_store_price('${A}','${U(1)}',9)`));
+await expectOk("เจ้าของ A ตั้งราคา 9 บาท (P5)", () => as(2, `select set_store_price('${A}','${U(1)}',9)`));
+const board = (await q1(2, `select store_price_board('${A}') j`)).j;
+check("กระดานราคา: ราคาร้าน 9 · ราคาแนะนำ 7 · ราคาส่ง 5.5", board.length === 1 && Number(board[0].price) === 9
+  && Number(board[0].recommended) === 7 && Number(board[0].wholesale) === 5.5);
+
+// SD-03 ของร้านเอง
+await expectErr("ลงทะเบียนของร้านด้วยบาร์โค้ด P1 ไม่ได้", () =>
+  as(2, `insert into store_item (store_id, name, barcode, retail_price) values ('${A}','ของชน','8850000000001',5)`));
+await expectErr("ส่งเสริมเพิ่มของร้านแทนไม่ได้", () =>
+  as(4, `insert into store_item (store_id, name, retail_price) values ('${A}','ไข่ไก่',5)`));
+const itemId = (await expectOk("เจ้าของ A เพิ่มของร้าน 'ไข่ไก่' 5 บาท", () =>
+  as(2, `insert into store_item (store_id, name, barcode, retail_price) values ('${A}','ไข่ไก่','2000000000001',5) returning id`)))?.rows[0].id;
+const tvBefore = Number((await q1(6, `select tv_summary() j`)).j.today.retail_total);
+const stockBefore = await sohA();
+const mkSale = (ext, method, lines, cash = "null", cust = null) =>
+  `select * from create_pos_sale('${A}','${ext}','${method}',${cash},'${JSON.stringify(lines)}'::jsonb${cust ? `, '${cust}'` : ""})`;
+const mixed = await q1(2, mkSale("p2-mixed-01", "cash",
+  [{ sku_id: U(1), qty: 2 }, { store_item_id: itemId, qty: 3 }, { item_name: "ผักบุ้ง", price: 10, qty: 1 }], 100));
+check("บิลผสม: 2×9 + 3×5 + 10 = 43 · ทอน 57", Number(mixed?.total_amount) === 43 && Number(mixed?.change_amount) === 57);
+check("ตัดสต๊อก P1 เฉพาะของ P1 (2 ชิ้น)", (await sohA()) === stockBefore - 2);
+const ownLines = (await db.query(`select count(*)::int n, sum(wholesale_per_unit)::numeric w from pos_sale_line where pos_sale_id='${mixed.sale_id}' and owner='store'`)).rows[0];
+check("บรรทัดของร้านเอง 2 บรรทัด ราคาส่ง 0", ownLines.n === 2 && Number(ownLines.w) === 0);
+const tvMid = Number((await q1(6, `select tv_summary() j`)).j.today.retail_total);
+check("ทีวีนับเฉพาะของ P1 (+18)", tvMid === tvBefore + 18);
+const cyc2 = (await q1(2, `select store_cycle('${A}') j`)).j;
+check("ยอดรอบปัจจุบันนับเฉพาะของ P1 (18 · ราคาส่ง 11)", Number(cyc2.since_last_close.retail) === 18 && Number(cyc2.since_last_close.wholesale) === 11);
+await expectOk("ขายของร้านแบบใส่ราคาเอง (PromptPay)", () => as(2, mkSale("p2-own-0001", "promptpay_demo", [{ item_name: "ขนมบ้าน", price: 20, qty: 1 }])));
+
+// SD-05 ขายเชื่อ
+const custId = (await expectOk("เจ้าของ A เพิ่มลูกค้าเงินเชื่อ วงเงิน 50", () =>
+  as(2, `insert into store_customer (store_id, nickname, phone, credit_limit) values ('${A}','ป้าแดง','0800000000',50) returning id`)))?.rows[0].id;
+check("ส่งเสริมไม่เห็นชื่อลูกหนี้", (await as(4, `select * from store_customer`)).rows.length === 0);
+check("ผู้บริหารไม่เห็นชื่อลูกหนี้", (await as(6, `select * from store_customer`)).rows.length === 0);
+await expectErr("ขายเชื่อโดยไม่เลือกลูกค้าไม่ได้", () => as(2, mkSale("p2-cr-0000", "credit", [{ sku_id: U(1), qty: 1 }])));
+const cr1 = await expectOk("ขายเชื่อ 3 ชิ้น = 27 บาท", () => as(2, mkSale("p2-cr-0001", "credit", [{ sku_id: U(1), qty: 3 }], "null", custId)));
+const crSaleId = cr1?.rows[0].sale_id;
+await expectErr("ขายเชื่อเกินวงเงิน 50 ไม่ได้", () => as(2, mkSale("p2-cr-0002", "credit", [{ sku_id: U(1), qty: 3 }], "null", custId)));
+await expectErr("ส่งเสริมรับชำระแทนไม่ได้", () => as(4, `select record_credit_repayment('${custId}', 10, 'cash')`));
+await expectOk("รับชำระเงินเชื่อ 10 บาท (เงินสด)", () => as(2, `select record_credit_repayment('${custId}', 10, 'cash')`));
+await expectErr("รับชำระเกินยอดค้างไม่ได้", () => as(2, `select record_credit_repayment('${custId}', 20, 'cash')`));
+const custs = (await q1(2, `select credit_customers('${A}') j`)).j;
+check("เจ้าของเห็นลูกค้า ค้าง 17 บาท", custs.length === 1 && Number(custs[0].balance) === 17 && custs[0].nickname === "ป้าแดง");
+check("ส่งเสริมเรียกรายชื่อลูกหนี้ได้ว่าง", (await q1(4, `select credit_customers('${A}') j`)).j.length === 0);
+const repP = (await q1(4, `select store_report('${A}', current_date, current_date) j`)).j;
+check("ส่งเสริมเห็นยอดเชื่อรวม 17 (ไม่มีชื่อ)", Number(repP?.credit?.outstanding) === 17 && !JSON.stringify(repP).includes("ป้าแดง"));
+
+// ② ยกเลิกบิล
+await expectErr("ส่งเสริมยกเลิกบิลแทนไม่ได้", () => as(4, `select void_pos_sale('${mixed.sale_id}', 'ลูกค้าเปลี่ยนใจ')`));
+await expectErr("ยกเลิกบิลต้องมีเหตุผล", () => as(2, `select void_pos_sale('${mixed.sale_id}', ' ')`));
+await expectErr("เจ้าของ B ยกเลิกบิลร้าน A ไม่ได้", () => as(3, `select void_pos_sale('${mixed.sale_id}', 'x')`));
+await expectOk("เจ้าของ A ยกเลิกบิลผสม", () => as(2, `select void_pos_sale('${mixed.sale_id}', 'ลูกค้าเปลี่ยนใจ')`));
+await expectErr("ยกเลิกซ้ำไม่ได้", () => as(2, `select void_pos_sale('${mixed.sale_id}', 'ซ้ำ')`));
+check("ยกเลิกแล้วคืนสต๊อก P1 2 ชิ้น", (await sohA()) === stockBefore - 3);
+await expectErr("บิลเดิมยังแก้ไม่ได้ (append-only)", () => db.query(`update pos_sale set status='reversed' where id='${mixed.sale_id}'`));
+const tvAfter = (await q1(6, `select tv_summary() j`)).j;
+check("ทีวีหักบิลที่ยกเลิก (เหลือ +27 จากบิลเชื่อ)", Number(tvAfter.today.retail_total) === tvBefore + 27);
+await expectErr("ยกเลิกบิลเชื่อที่ชำระไปบางส่วนไม่ได้", () => as(2, `select void_pos_sale('${crSaleId}', 'คืนของ')`));
+await expectErr("ยกเลิกบิลที่อยู่ในรอบปิดยอดแล้วไม่ได้", () => as(2, `select void_pos_sale('${saleId}', 'ย้อนหลัง')`));
+const stk = (await q1(2, `select store_stock('${A}') j`)).j[0];
+console.log("   สต๊อก P6 หลังยกเลิก:", { on_hand: stk.on_hand, sold_7d: stk.sold_7d });
+
+// ① รายงาน + ปิดยอดประจำวัน
+const rep = (await q1(2, `select store_report('${A}', current_date - 6, current_date) j`)).j;
+check("รายงาน: บิลยกเลิก 1 · ของร้านเอง 20 · เชื่อ 27", rep.voids.count === 1 && Number(rep.totals.own_sales) === 20
+  && Number(rep.methods.credit.amount) === 27);
+check("รายงาน: รายวัน 7 แถว · มีสินค้าขายดี", rep.daily.length === 7 && rep.top_items.length >= 2);
+check("รายงานของร้านอื่นว่าง", (await q1(3, `select store_report('${A}', current_date, current_date) j`)).j === null);
+const day = (await q1(2, `select day_cash_summary('${A}', (now() at time zone 'Asia/Bangkok')::date) j`)).j;
+const expected = 500 + Number(day.cash_sales) + Number(day.credit_repaid_cash);
+console.log("   เงินสดวันนี้:", { cash_sales: day.cash_sales, repaid_cash: day.credit_repaid_cash, expected });
+await expectErr("ส่งเสริมปิดยอดวันแทนไม่ได้", () => as(4, `select close_pos_day('${A}', 500, ${expected})`));
+await expectErr("เงินสดไม่ตรงต้องมีหมายเหตุ", () => as(2, `select close_pos_day('${A}', 500, ${expected - 5})`));
+const dc = (await expectOk("ปิดยอดประจำวัน เงินตรง", () => as(2, `select close_pos_day('${A}', 500, ${expected}) j`)))?.rows[0].j;
+check("ส่วนต่างเงินสด = 0", Number(dc?.cash_diff) === 0);
+await expectOk("ปิดยอดซ้ำได้ (ขาด 5 บาท + หมายเหตุ)", () => as(2, `select close_pos_day('${A}', 500, ${expected - 5}, 'ทอนเกิน')`));
+await expectErr("แก้การปิดยอดวันไม่ได้", () => db.query(`update pos_day_close set counted_cash = 0`));
+const bills = (await q1(2, `select store_bills('${A}', (now() at time zone 'Asia/Bangkok')::date) j`)).j;
+check("บิลวันนี้: บิลยกเลิกมีเหตุผล · บิลเชื่อมีชื่อลูกค้า",
+  bills.some((b) => b.voided_at && b.void_reason === "ลูกค้าเปลี่ยนใจ") && bills.some((b) => b.customer === "ป้าแดง"));
+const billsP = (await q1(4, `select store_bills('${A}', (now() at time zone 'Asia/Bangkok')::date) j`)).j;
+check("ส่งเสริมเห็นบิลแต่ไม่เห็นชื่อลูกค้า", billsP.length === bills.length && billsP.every((b) => b.customer === null));
+const aud = (await db.query(`select after_data from audit_log where table_name='store_customer'`)).rows[0]?.after_data;
+check("audit_log ของลูกหนี้ไม่มีชื่อ/เบอร์", aud && !("nickname" in aud) && !("phone" in aud));
+await expectErr("แก้รายการเงินเชื่อ (superuser) ไม่ได้", () => db.query(`update customer_credit_entry set amount = 1`));
+const nt3 = (await db.query(`select (select count(*) from store_item where not is_test) + (select count(*) from store_customer where not is_test)
+  + (select count(*) from customer_credit_entry where not is_test) + (select count(*) from pos_day_close where not is_test) as n`)).rows[0].n;
+check("is_test = true ทุกแถวในตารางชุด 3", Number(nt3) === 0);
+const cl2rs = (await db.query(`select id from round_store where store_id='${A}' and status not in ('closed','paid')`)).rows[0]?.id;
+await db.exec(`update round_store set status='received' where id='${cl2rs}'`);
+const cl2 = (await expectOk("ปิดยอดรอบ 2 (ของร้านเอง/บิลยกเลิกไม่นับ)", () => as(7, `select close_round_store('${cl2rs}') j`)))?.rows[0].j;
+console.log("   ปิดยอดรอบ 2:", cl2);
+check("ยอดขายปลีกรอบ 2 = บิลเชื่อ 27 เท่านั้น", Number(cl2?.retail_total) === 27 && Number(cl2?.wholesale_total) === 16.5);
+
 console.log(`\nผล: ผ่าน ${pass} · ไม่ผ่าน ${fail}`);
 process.exit(fail ? 1 : 0);
