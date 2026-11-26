@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/BrandLogo";
 
-type Totals = { retail_total: number; bill_count: number; delivered_wholesale: number };
+type Totals = { retail_total: number; bill_count: number; delivered_wholesale: number; cash_received?: number };
 type TvStore = { id: string; code: string; name: string; retail_today: number; bills_today: number; last_sold_at: string | null };
 type FeedItem = { id: string; store_id: string; sold_at: string; total_amount: number; payment_method: string; store_name: string; units: number };
 export type TvSummary = { as_of: string; today: Totals; week: Totals; stores: TvStore[]; feed: FeedItem[] };
@@ -55,6 +55,15 @@ export function TvDashboard({ initial }: { initial: TvSummary | null }) {
     const channel = supabase
       .channel("tv-pos-sale")
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "pos_sale" }, () => {
+        clearTimeout(timer);
+        timer = setTimeout(refresh, 300);
+      })
+      // ตรวจรับของ (ส่งเข้าร้าน) · บัญชียืนยันเงิน (เงินรับจริง)
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "shipment" }, () => {
+        clearTimeout(timer);
+        timer = setTimeout(refresh, 300);
+      })
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "store_payment" }, () => {
         clearTimeout(timer);
         timer = setTimeout(refresh, 300);
       })
@@ -114,12 +123,7 @@ export function TvDashboard({ initial }: { initial: TvSummary | null }) {
         <div className="grid grid-cols-3 gap-4">
           <TypeBox title="ส่งเข้าร้าน" note="มูลค่าตามราคาส่ง" today={data.today.delivered_wholesale} week={data.week.delivered_wholesale} tone="bg-tv-teal-bg text-tv-teal" />
           <TypeBox title="ขายปลีกจริง" note="ตามราคาที่ร้านตั้งเอง" today={data.today.retail_total} week={data.week.retail_total} tone="bg-tv-pink-bg text-tv-pink" />
-          <div className="flex flex-col gap-2 rounded-2xl border-2 border-dashed border-brand-line p-5 text-brand-dark">
-            <p className="text-xl font-semibold">เงินรับจริง</p>
-            <p className="text-sm text-tv-muted">ร้านนำส่งเงินให้ P1</p>
-            <p className="mt-auto text-lg">รอโมดูลรับเงินนำส่ง</p>
-            <span className="w-fit rounded bg-brand-soft px-2 py-0.5 text-sm font-semibold text-brand">เฟสถัดไป</span>
-          </div>
+          <TypeBox title="เงินรับจริง" note="ร้านนำส่งให้ P1 · บัญชียืนยันแล้ว" today={data.today.cash_received ?? 0} week={data.week.cash_received ?? 0} tone="bg-brand-soft text-brand-dark" />
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col gap-3 rounded-2xl bg-tv-panel p-5">

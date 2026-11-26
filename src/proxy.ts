@@ -12,9 +12,12 @@ export async function proxy(request: NextRequest) {
   if (pathname.startsWith("/tv") && pathname !== "/tv/login" && !claims) {
     return NextResponse.redirect(new URL("/tv/login", request.url));
   }
+  if (pathname.startsWith("/admin") && pathname !== "/admin/login" && !claims) {
+    return NextResponse.redirect(new URL("/admin/login", request.url));
+  }
   return response;
 }
 
 export const config = {
-  matcher: ["/pos/:path*", "/tv/:path*"],
+  matcher: ["/pos/:path*", "/tv/:path*", "/admin/:path*"],
 };
