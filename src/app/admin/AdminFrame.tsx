@@ -5,13 +5,14 @@ import { BrandLogo } from "@/components/BrandLogo";
 import { logoutAdmin } from "./login/actions";
 import { LiveRefresh } from "./LiveRefresh";
 
-export type AdminTab = "home" | "stock" | "shipments" | "settlement";
+export type AdminTab = "home" | "stock" | "shipments" | "settlement" | "reports";
 
 const TABS: { key: AdminTab; href: string; label: string }[] = [
   { key: "home", href: "/admin", label: "ภาพรวม" },
   { key: "stock", href: "/admin/stock", label: "B2 สต๊อกฝากขาย" },
   { key: "shipments", href: "/admin/shipments", label: "B3 รอบส่งของ" },
   { key: "settlement", href: "/admin/settlement", label: "B4 ปิดยอด · รับเงิน" },
+  { key: "reports", href: "/admin/reports", label: "รายงานร้าน" },
 ];
 
 const ROLE_TH: Record<string, string> = {
