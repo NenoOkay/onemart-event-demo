@@ -1,0 +1,39 @@
+# กัน Supabase Free Plan (Project Event) ถูกพักเองเมื่อไม่มีการใช้งานเกิน 7 วัน
+# เรียก RPC keep_alive() (migration 20261217090000) ซึ่งคืนค่า 1 เท่านั้น ไม่แตะข้อมูล
+# ต้องมี Repository secrets: SUPABASE_URL, SUPABASE_ANON_KEY
+name: Keep Supabase Alive
+
+on:
+  schedule:
+    # จันทร์และพฤหัส 02:00 UTC = 09:00 น. เวลาไทย
+    - cron: '0 2 * * 1,4'
+  workflow_dispatch: # กดรันทดสอบเองได้จากแท็บ Actions
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping Supabase keep_alive()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "Missing secrets SUPABASE_URL / SUPABASE_ANON_KEY"
+            exit 1
+          fi
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" --retry 2 --retry-delay 20 \
+            -X POST \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+            -H "Content-Type: application/json" \
+            "${SUPABASE_URL%/}/rest/v1/rpc/keep_alive")
+          echo "HTTP Status: $STATUS"
+          if [ "$STATUS" -ne 200 ]; then
+            echo "Ping failed (project may be paused)"
+            exit 1
+          fi
